@@ -1,11 +1,14 @@
 // Curated wire types for the `codex app-server` JSON-RPC protocol.
-// Ground truth: `codex app-server generate-ts` output, Codex CLI 0.170.0 (2026-11-19).
+// Ground truth: `codex app-server generate-ts` output, Codex CLI 0.172.0 (2026-11-28).
 // History: 0.142.5 (2026-07-06) -> 0.144.1 (2026-07-11, multi-agent/collab item vocabulary)
 // -> 0.163.0 (2026-10-19) -> 0.169.0 (2026-11-14, additive only: optional item lifecycle timestamps,
 // ThreadUsage.nativeUsageUsdMicros, contentTokenCount, new CodexErrorInfo/PlanType variants, a
 // `humanCommand` approval kind behind an experimental capability rookery does not request)
 // -> 0.170.0 (2026-11-19, one change: agentMessage `moderation.display` became a show/hide/block union;
-// rookery does not read moderation). Minimum supported CLI: 0.169.0 (enforced from the `initialize`
+// rookery does not read moderation) -> 0.172.0 (2026-11-28, additive only: `modelProvider/default/set`
+// request, `thread/search/partial` notification, mcpToolCall `environmentId`, spend-limit/bioPolicy
+// CodexErrorInfo variants, model `daybreakAvailability`, realtime types; none read by rookery).
+// Minimum supported CLI: 0.169.0 (enforced from the `initialize`
 // userAgent, see codex-version.ts). Fields newer than the minimum are optional and gated by version.
 // Regenerate with that command after any CLI bump and diff against these types.
 // Inbound decode is TOLERANT by design: unknown notification methods, unknown item
