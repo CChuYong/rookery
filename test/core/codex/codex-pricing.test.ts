@@ -22,7 +22,7 @@ describe("codex-pricing", () => {
     expect(per("gpt-6-astra", u)).toBeCloseTo(10.0 + 1.0 + 50.0, 10);
     expect(per("gpt-6-sol", u)).toBeCloseTo(2.0 + 0.2 + 10.0, 10);
     expect(per("gpt-6-luna", u)).toBeCloseTo(0.1 + 0.01 + 0.5, 10);
-    expect(per("gpt-5.6-sol", u)).toBeCloseTo(4.0 + 0.4 + 20.0, 10);
+    expect(per("gpt-5.6-sol", u)).toBeCloseTo(5.0 + 0.5 + 30.0, 10);
     expect(per("gpt-5.6-terra", u)).toBeCloseTo(2.0 + 0.2 + 12.0, 10);
     expect(per("gpt-5.6-luna", u)).toBeCloseTo(0.2 + 0.02 + 1.2, 10);
     for (const m of ["gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5", "gpt-5.4"]) expect(isRatedModel(m)).toBe(true);
@@ -36,6 +36,13 @@ describe("codex-pricing", () => {
   });
 });
 
+ it("prices gpt-6.3-astra and the post-promotion gpt-5.6-sol rate (Standard and Fast)", () => {
+  const input = { totalTokens: 1_000_000, inputTokens: 1_000_000, cachedInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0 };
+  expect(estimateTurnCost("gpt-6.3-astra", input, "standard")).toEqual({ costUsd: 8, accuracy: "estimated" });
+  expect(estimateTurnCost("gpt-6.3-astra", input, "fast")).toEqual({ costUsd: 16, accuracy: "estimated" });
+  expect(estimateTurnCost("gpt-5.6-sol", input, "standard")).toEqual({ costUsd: 5, accuracy: "estimated" });
+  expect(estimateTurnCost("gpt-5.6-sol", input, "fast")).toEqual({ costUsd: 10, accuracy: "estimated" });
+ });
  it("prices the CLI 0.170 catalog additions gpt-6.2-sol and gpt-6.2-astra (Standard and Fast)", () => {
  // Official pricing.md, verified 2026-11-19. Inclusive input: 2M input incl. 1M cached + 1M output.
  const u = { inputTokens: 2_000_000, cachedInputTokens: 1_000_000, outputTokens: 1_000_000 };
