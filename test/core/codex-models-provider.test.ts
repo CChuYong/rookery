@@ -53,6 +53,12 @@ describe("makeCodexModelsProvider", () => {
     expect(req?.params).toEqual({ includeHidden: false });
   });
 
+  it("hides reasoning efforts rookery cannot send (CLI 0.179.0 `persistent`) and keeps the rest in order", async () => {
+    const row = { ...GPT_5_5, supportedReasoningEfforts: ["low", "max", "ultra", "persistent"].map((reasoningEffort) => ({ reasoningEffort, description: "..." })) };
+    const provider = makeCodexModelsProvider({ spawn: fakeCodexSpawn(() => [], { modelList: [row] }).spawn });
+    expect((await provider.list())?.[0]?.supportedEfforts).toEqual(["low", "max", "ultra"]);
+  });
+
   it("spawns the catalog child with the same CODEX_HOME/env the turn children use (findings [25]/[26])", async () => {
     const fake = fakeCodexSpawn(() => [], { modelList: [GPT_5_5] });
     const provider = makeCodexModelsProvider({ spawn: fake.spawn, env: () => ({ CODEX_HOME: "/redir" }) });

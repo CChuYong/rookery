@@ -1,5 +1,6 @@
 import { CodexClient } from "./codex/codex-client.js";
 import type { CodexSpawn } from "./codex/codex-transport.js";
+import { mapEffort } from "./codex/codex-vocab.js";
 
 // One available Codex model (from the app-server's `model/list` catalog). Mirrors ModelInfo's role
 // for the Claude models.list path, but richer (per-model reasoning-effort options) — see messages.ts's
@@ -16,7 +17,10 @@ function mapModel(m: unknown): CodexModelInfo | null {
   if (!id) return null;
   if (o.hidden === true) return null; // defense-in-depth: drop hidden rows even if includeHidden:false ever leaks one (spec §①)
   const supported = Array.isArray(o.supportedReasoningEfforts)
-    ? o.supportedReasoningEfforts.map((e) => (typeof e === "object" && e && typeof (e as { reasoningEffort?: unknown }).reasoningEffort === "string" ? (e as { reasoningEffort: string }).reasoningEffort : "")).filter(Boolean)
+    ? o.supportedReasoningEfforts.map((e) => (typeof e === "object" && e && typeof (e as { reasoningEffort?: unknown }).reasoningEffort === "string" ? (e as { reasoningEffort: string }).reasoningEffort : ""))
+      // Offer only levels rookery can send: mapEffort drops unknown ones (e.g. `persistent`, new in the CLI
+      // 0.179.0 catalog), so listing them would silently run the turn at the model default.
+      .filter((e) => mapEffort(e) !== undefined)
     : [];
   const serviceTiers = Array.isArray(o.serviceTiers) ? o.serviceTiers.flatMap((v) => {
     if (!v || typeof v !== "object" || typeof (v as { id?: unknown }).id !== "string") return [];
