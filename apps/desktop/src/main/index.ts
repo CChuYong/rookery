@@ -359,7 +359,7 @@ const workspace = new WorkspaceManager({
   watch: (path, cb) => { const w = fsWatch(path, () => cb()); return { close: () => w.close() }; },
   // Recursive watch of the root — so the tree and git auto-refresh when an agent creates/deletes files.
   watchDir: (root, cb) => { const w = fsWatch(root, { recursive: true }, (_ev, file) => cb(file ? String(file) : null)); return { close: () => w.close() }; },
-  exec: (cmd, args, cwd) => new Promise((res) => execFile(cmd, args, { cwd, maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) => res({ stdout: String(stdout), stderr: String(stderr), code: err ? 1 : 0 }))),
+  exec: (cmd, args, cwd, opts) => new Promise((res) => execFile(cmd, args, { cwd, maxBuffer: 8 * 1024 * 1024, ...(opts?.env ? { env: { ...process.env, ...opts.env } } : {}) }, (err, stdout, stderr) => res({ stdout: String(stdout), stderr: String(stderr), code: err ? 1 : 0 }))),
   mkdir: (p) => mkdirP(p, { recursive: true }).then(() => undefined),
   rename: (from, to) => renameP(from, to),
   trash: (p) => shell.trashItem(p),

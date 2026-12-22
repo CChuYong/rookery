@@ -16,7 +16,8 @@ export interface WorkspaceManagerDeps {
   watch: (path: string, cb: () => void) => { close: () => void };
   // Recursive root watch (for auto-reflecting agent file changes). rel is the changed file's relative path (or null).
   watchDir?: (root: string, cb: (rel: string | null) => void) => { close: () => void };
-  exec?: (cmd: string, args: string[], cwd: string) => Promise<{ stdout: string; code: number; stderr?: string }>;
+  // opts.env is merged over the inherited environment (used to run read-only git without optional locks).
+  exec?: (cmd: string, args: string[], cwd: string, opts?: { env?: Record<string, string> }) => Promise<GitExecResult>;
   mkdir?: (p: string) => Promise<void>;
   rename?: (from: string, to: string) => Promise<void>;
   trash?: (p: string) => Promise<void>;
@@ -24,6 +25,14 @@ export interface WorkspaceManagerDeps {
   imageMaxBytes?: number; // Image preview upper limit (larger than text). Default 25MB.
   treeDebounceMs?: number;
 }
+
+type GitExecResult = { stdout: string; code: number; stderr?: string };
+
+// Read-only git (status/diff/log/show/rev-parse) runs with optional locks off: `git status` otherwise takes
+// .git/index.lock to write back refreshed stat info, so the Changes panel's polling and the file tree's
+// watch-driven refreshes made a worker's own `git switch`/`add`/`commit` in the same worktree fail with
+// "index.lock: File exists". Same as VS Code and `git status --no-optional-locks`.
+const GIT_READ_ENV = { GIT_OPTIONAL_LOCKS: "0" } as const;
 
 // Extension → image MIME. Only extensions listed here are eligible for image preview.
 const IMAGE_MIME: Record<string, string> = {
@@ -266,10 +275,32 @@ export class WorkspaceManager {
     this.treeTimers.clear();
   }
 
+  // One running read per (cwd, args). A caller that arrives while it runs gets a single trailing run that starts
+  // after it finishes — every waiting caller shares that run, so its result is never older than the request.
+  // Without this the 2.5 s Changes poll and watch-driven refreshes stacked up 100+ concurrent `git status`
+  // processes on a large worktree, each one slowing the others down.
+  private readonly gitReads = new Map<string, { done: Promise<void>; next: Promise<GitExecResult> | null }>();
+  private gitRead(cwd: string, args: string[]): Promise<GitExecResult> {
+    const key = `${cwd}\0${args.join("\0")}`;
+    const slot = this.gitReads.get(key);
+    if (!slot) return this.startGitRead(key, cwd, args);
+    slot.next ??= slot.done.then(() => this.startGitRead(key, cwd, args));
+    return slot.next;
+  }
+  private startGitRead(key: string, cwd: string, args: string[]): Promise<GitExecResult> {
+    const run = this.d.exec!("git", args, cwd, { env: GIT_READ_ENV });
+    const slot: { done: Promise<void>; next: Promise<GitExecResult> | null } = { done: Promise.resolve(), next: null };
+    // The trailing run replaces the slot itself (startGitRead), so only a slot with nothing queued is removed here.
+    const settle = (): void => { if (this.gitReads.get(key) === slot && !slot.next) this.gitReads.delete(key); };
+    slot.done = run.then(settle, settle);
+    this.gitReads.set(key, slot);
+    return run;
+  }
+
   async gitStatus(cwd: string): Promise<Array<{ path: string; status: string }>> {
     this.guardCwd(cwd);
     if (!this.d.exec) return [];
-    const { stdout, code } = await this.d.exec("git", ["status", "--porcelain=v1"], cwd);
+    const { stdout, code } = await this.gitRead(cwd, ["status", "--porcelain=v1"]);
     if (code !== 0) return [];
     return stdout.split("\n").filter(Boolean).map((line) => {
       const xy = line.slice(0, 2);
@@ -283,7 +314,7 @@ export class WorkspaceManager {
     this.guardCwd(cwd);
     let head = "";
     if (this.d.exec) {
-      const r = await this.d.exec("git", ["show", `HEAD:${path}`], cwd);
+      const r = await this.gitRead(cwd, ["show", `HEAD:${path}`]);
       if (r.code === 0) head = r.stdout;
     }
     let work = "";
@@ -295,7 +326,7 @@ export class WorkspaceManager {
   // again instead of matching the message); otherwise a real failure, thrown so the renderer can tell it from an
   // empty result (audit #88). A missing git binary (no stderr at all) counts as a failure, not as "no repository".
   private async isRepo(cwd: string): Promise<boolean> {
-    const r = await this.d.exec!("git", ["rev-parse", "--git-dir"], cwd);
+    const r = await this.gitRead(cwd, ["rev-parse", "--git-dir"]);
     return r.code === 0;
   }
   private gitError(r: { stdout: string; stderr?: string }): Error {
@@ -307,7 +338,7 @@ export class WorkspaceManager {
   async gitInfo(cwd: string): Promise<{ isRepo: false } | { isRepo: true; branch: string; ahead: number; behind: number; upstream: string | null; head: string | null }> {
     this.guardCwd(cwd);
     if (!this.d.exec) return { isRepo: false };
-    const r = await this.d.exec("git", ["status", "--porcelain=v2", "--branch"], cwd);
+    const r = await this.gitRead(cwd, ["status", "--porcelain=v2", "--branch"]);
     if (r.code !== 0) {
       if ((r.stderr ?? "").trim() && !(await this.isRepo(cwd))) return { isRepo: false };
       throw this.gitError(r);
@@ -329,11 +360,11 @@ export class WorkspaceManager {
   async gitChanges(cwd: string): Promise<Array<{ path: string; x: string; y: string; added: number; deleted: number }>> {
     this.guardCwd(cwd);
     if (!this.d.exec) return [];
-    const st = await this.d.exec("git", ["status", "--porcelain=v1"], cwd);
+    const st = await this.gitRead(cwd, ["status", "--porcelain=v1"]);
     if (st.code !== 0) throw this.gitError(st);
     const stdout = st.stdout;
     const numstat = new Map<string, { added: number; deleted: number }>();
-    const ns = await this.d.exec("git", ["diff", "HEAD", "--numstat"], cwd);
+    const ns = await this.gitRead(cwd, ["diff", "HEAD", "--numstat"]);
     if (ns.code === 0) {
       for (const l of ns.stdout.split("\n").filter(Boolean)) {
         const [a, d, ...rest] = l.split("\t");
@@ -356,10 +387,10 @@ export class WorkspaceManager {
   async gitLog(cwd: string, limit = 50): Promise<Array<{ hash: string; shortHash: string; subject: string; author: string; date: number }>> {
     this.guardCwd(cwd);
     if (!this.d.exec) return [];
-    const r = await this.d.exec("git", ["log", "-n", String(limit), "--format=%H%x1f%h%x1f%s%x1f%an%x1f%ct"], cwd);
+    const r = await this.gitRead(cwd, ["log", "-n", String(limit), "--format=%H%x1f%h%x1f%s%x1f%an%x1f%ct"]);
     if (r.code !== 0) {
       // A repository before its first commit has no log — that is an empty history, not a failure.
-      if ((await this.isRepo(cwd)) && (await this.d.exec("git", ["rev-parse", "--verify", "-q", "HEAD"], cwd)).code !== 0) return [];
+      if ((await this.isRepo(cwd)) && (await this.gitRead(cwd, ["rev-parse", "--verify", "-q", "HEAD"])).code !== 0) return [];
       throw this.gitError(r);
     }
     return r.stdout.split("\n").filter(Boolean).map((line) => {
@@ -372,9 +403,9 @@ export class WorkspaceManager {
   async gitCommitFiles(cwd: string, hash: string): Promise<Array<{ path: string; status: string; added: number; deleted: number }>> {
     this.guardCwd(cwd);
     if (!this.d.exec) return [];
-    const ns = await this.d.exec("git", ["show", hash, "--numstat", "--format="], cwd);
+    const ns = await this.gitRead(cwd, ["show", hash, "--numstat", "--format="]);
     if (ns.code !== 0) throw this.gitError(ns);
-    const nameStatus = await this.d.exec("git", ["show", hash, "--name-status", "--format="], cwd);
+    const nameStatus = await this.gitRead(cwd, ["show", hash, "--name-status", "--format="]);
     const statusMap = new Map<string, string>();
     if (nameStatus.code === 0) {
       for (const l of nameStatus.stdout.split("\n").filter(Boolean)) {
@@ -394,7 +425,7 @@ export class WorkspaceManager {
     this.guardCwd(cwd);
     const empty = { hash: "", shortHash: "", author: "", email: "", date: "", subject: "", body: "" };
     if (!this.d.exec) return empty;
-    const { stdout, code } = await this.d.exec("git", ["show", "-s", "--date=format:%Y-%m-%d %H:%M", "--format=%H%x1f%h%x1f%an%x1f%ae%x1f%ad%x1f%s%x1f%b", hash], cwd);
+    const { stdout, code } = await this.gitRead(cwd, ["show", "-s", "--date=format:%Y-%m-%d %H:%M", "--format=%H%x1f%h%x1f%an%x1f%ae%x1f%ad%x1f%s%x1f%b", hash]);
     if (code !== 0) return empty;
     const [h, sh, author, email, date, subject, ...body] = stdout.split("\x1f");
     return { hash: h ?? "", shortHash: sh ?? "", author: author ?? "", email: email ?? "", date: date ?? "", subject: subject ?? "", body: body.join("\x1f").trim() };
@@ -405,9 +436,9 @@ export class WorkspaceManager {
     this.guardCwd(cwd);
     let before = "", after = "";
     if (this.d.exec) {
-      const b = await this.d.exec("git", ["show", `${hash}^:${path}`], cwd);
+      const b = await this.gitRead(cwd, ["show", `${hash}^:${path}`]);
       if (b.code === 0) before = b.stdout;
-      const a = await this.d.exec("git", ["show", `${hash}:${path}`], cwd);
+      const a = await this.gitRead(cwd, ["show", `${hash}:${path}`]);
       if (a.code === 0) after = a.stdout;
     }
     return { before, after };

@@ -458,6 +458,77 @@ describe("WorkspaceManager git", () => {
     ]);
   });
 
+  it("runs read-only git without optional locks; actions keep git's normal locking", async () => {
+    const opts: Array<{ args: string[]; env?: Record<string, string> }> = [];
+    const exec = vi.fn(async (_c: string, args: string[], _cwd: string, o?: { env?: Record<string, string> }) => {
+      opts.push({ args, env: o?.env });
+      return { stdout: "", code: 0 };
+    });
+    const mgr = new WorkspaceManager({ fs: { readFile: vi.fn(async () => Buffer.from("")) } as never, resolveRoot: () => "/r", send: () => {}, watch: () => ({ close: () => {} }), exec });
+    mgr.root({});
+    await mgr.gitStatus("/r");
+    await mgr.gitInfo("/r");
+    await mgr.gitChanges("/r");
+    await mgr.gitLog("/r");
+    await mgr.gitDiff("/r", "a.ts");
+    await mgr.gitStage("/r", "a.ts");
+    const reads = opts.filter((o) => o.args[0] !== "add");
+    expect(reads.length).toBeGreaterThan(4);
+    // `git status` otherwise takes .git/index.lock to refresh the index, which makes a worker's own git writes fail.
+    for (const r of reads) expect(r.env).toEqual({ GIT_OPTIONAL_LOCKS: "0" });
+    expect(opts.find((o) => o.args[0] === "add")?.env).toBeUndefined();
+  });
+
+  it("runs at most one identical git read per cwd and folds callers that arrive meanwhile into one trailing run", async () => {
+    let runs = 0;
+    let running = 0;
+    let maxRunning = 0;
+    const releases: Array<() => void> = [];
+    const exec = vi.fn(async (_c: string, args: string[]) => {
+      if (args[0] !== "status") return { stdout: "", code: 0 };
+      const n = ++runs;
+      running++; maxRunning = Math.max(maxRunning, running);
+      await new Promise<void>((r) => releases.push(r));
+      running--;
+      return { stdout: ` M run${n}.ts\n`, code: 0 };
+    });
+    const mgr = new WorkspaceManager({ fs: {} as never, resolveRoot: () => "/r", send: () => {}, watch: () => ({ close: () => {} }), exec });
+    mgr.root({});
+    const first = mgr.gitStatus("/r");
+    await Promise.resolve();
+    // Ten polls/watch refreshes land while the first `git status` is still running.
+    const later = Array.from({ length: 10 }, () => mgr.gitStatus("/r"));
+    expect(runs).toBe(1);
+    releases.shift()!();
+    expect(await first).toEqual([{ path: "run1.ts", status: "M" }]);
+    await vi.waitFor(() => expect(runs).toBe(2));
+    releases.shift()!();
+    // Every later caller gets the trailing run, which started after the first one finished (fresh, not stale).
+    for (const r of await Promise.all(later)) expect(r).toEqual([{ path: "run2.ts", status: "M" }]);
+    expect(runs).toBe(2);
+    expect(maxRunning).toBe(1);
+    // Once idle, the next call starts a new run.
+    const next = mgr.gitStatus("/r");
+    await vi.waitFor(() => expect(runs).toBe(3));
+    releases.shift()!();
+    expect(await next).toEqual([{ path: "run3.ts", status: "M" }]);
+  });
+
+  it("does not fold git reads for different folders or commands, and a failed run does not stick", async () => {
+    let fail = true;
+    const exec = vi.fn(async (_c: string, args: string[], _cwd: string) => {
+      if (args[0] === "status" && fail) { fail = false; throw new Error("spawn failed"); }
+      return { stdout: "", code: 0 };
+    });
+    const mgr = new WorkspaceManager({ fs: {} as never, resolveRoot: () => "/r", send: () => {}, watch: () => ({ close: () => {} }), exec });
+    mgr.root({});
+    await expect(mgr.gitStatus("/r")).rejects.toThrow("spawn failed");
+    expect(await mgr.gitStatus("/r")).toEqual([]);
+    await Promise.all([mgr.gitStatus("/r"), mgr.gitStatus("/r/sub"), mgr.gitInfo("/r")]);
+    const cwds = exec.mock.calls.slice(2).map((c) => `${c[2]} ${c[1].join(" ")}`).sort();
+    expect(cwds).toEqual(["/r status --porcelain=v1", "/r status --porcelain=v2 --branch", "/r/sub status --porcelain=v1"]);
+  });
+
   it("confines git cwd to allowed roots — rejects out-of-root cwd and never touches exec", async () => {
     const { mgr, exec } = gitSetup(); // only "/r" is seeded
     // for both reads and actions, a cwd outside the work root makes the guard throw → never reaches exec (blocks running git on arbitrary paths).
