@@ -100,6 +100,7 @@ export interface RookeryApps {
 // Type of window.rookery.win — custom window controls for the frameless Windows/Linux builds.
 export interface RookeryWin {
   slot: number;
+  presence(connected: boolean, view?: WindowTarget): void;
   open(target?: WindowTarget): void;
   takeTarget(): Promise<WindowTarget | undefined>;
   minimize(): void;

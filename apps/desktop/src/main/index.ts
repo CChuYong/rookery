@@ -1,6 +1,7 @@
 import { readSelectedAttachment } from "./selected-attachment.js";
 import { app, BrowserWindow, ipcMain, dialog, Notification, screen, shell, session } from "electron";
 import { buildCsp, isAllowedNavigation, decideWindowOpen } from "./csp.js";
+import { notificationWindow } from "./notification-window.js";
 import { parseTarget, type WindowTarget } from "../window-target.js";
 import { nextWindowSlot, loadWindowState, serializeWindowState } from "./window-state.js";
 import { routeWindowShortcut, windowShortcut } from "./window-shortcuts.js";
@@ -251,13 +252,17 @@ ipcMain.handle("dialog:pickAttachment", async ({ sender }) => {
 
 // OS notification for worker state transitions. Suppressed when a window is focused (i.e. already being watched) — this is for walk-away use.
 // On click, surface the window and send a signal (notify:click) to the renderer to navigate to that worker.
-ipcMain.handle("notify:show", (_e, p: { title: string; body: string; workerId?: string; sessionId?: string }) => {
+ipcMain.handle("notify:show", (e, p: { title: string; body: string; workerId?: string; sessionId?: string }) => {
+  if (notificationWindow(owners) !== e.sender) return;
   const focused = BrowserWindow.getAllWindows().some((w) => w.isFocused());
   if (focused || !Notification.isSupported()) return;
   const n = new Notification({ title: p.title, body: p.body });
   n.on("click", () => {
-    const w = BrowserWindow.getAllWindows()[0];
-    if (!w) return;
+    const target = parseTarget(p.workerId ? { kind: "worker", id: p.workerId } : { kind: "session", id: p.sessionId });
+    if (!target) return;
+    const contents = notificationWindow(owners, target);
+    const w = contents && BrowserWindow.fromWebContents(contents);
+    if (!w) { createWindow(target); return; }
     if (w.isMinimized()) w.restore();
     w.show();
     w.focus();
@@ -356,7 +361,6 @@ function createWorkspace(send: (channel: string, payload: unknown) => void) {
     },
     resolveRoot: (opts) => resolveWorkRoot({ rookeryHome: HOME, homeDir: homedir(), exists: fs.existsSync }, opts),
     homeDir: homedir(), // for ~ expansion in the chat @ autocomplete browse
-
     send,
     watch: (path, cb) => { const w = fsWatch(path, () => cb()); return { close: () => w.close() }; },
     // Recursive watch of the root — so the tree and git auto-refresh when an agent creates/deletes files.
@@ -426,6 +430,8 @@ interface WindowOwner {
   terminals: TerminalManager;
   closeTabReady: boolean;
   target?: WindowTarget;
+  view?: WindowTarget;
+  connected: boolean;
 }
 const owners = new Map<Electron.WebContents, WindowOwner>();
 function owner({ sender }: { sender: Electron.WebContents }): WindowOwner {
@@ -438,6 +444,12 @@ ipcMain.on("win:closeTabReady", (e, ready: unknown) => {
   if (value) value.closeTabReady = ready === true;
 });
 
+ipcMain.on("win:presence", (e, connected: unknown, view: unknown) => {
+  const resources = owners.get(e.sender);
+  if (!resources) return;
+  resources.connected = connected === true;
+  resources.view = parseTarget(view);
+});
 ipcMain.on("win:new", (e, input: unknown) => {
   if (!owners.has(e.sender)) return;
   const target = parseTarget(input);
@@ -492,10 +504,11 @@ function createWindow(target?: WindowTarget): void {
   const send = (channel: string, payload: unknown) => {
     if (!contents.isDestroyed()) contents.send(channel, payload);
   };
-  const resources: WindowOwner = { slot, target, workspace: createWorkspace(send), terminals: createTerminals(send), closeTabReady: false };
+  const resources: WindowOwner = { slot, target, connected: false, workspace: createWorkspace(send), terminals: createTerminals(send), closeTabReady: false };
   owners.set(contents, resources);
   const resetRenderer = () => {
     resources.closeTabReady = false;
+    resources.connected = false;
     resources.workspace.closeAll();
   };
   contents.on("did-start-loading", resetRenderer);

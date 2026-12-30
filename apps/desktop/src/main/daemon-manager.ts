@@ -27,6 +27,7 @@ export interface DaemonManagerOptions {
 
 export class DaemonManager {
   // FIX I5: in-flight guard
+  private restartPromise: Promise<EnsureResult> | null = null;
   private ensurePromise: Promise<EnsureResult> | null = null;
 
   constructor(private readonly opts: DaemonManagerOptions) {}
@@ -36,7 +37,7 @@ export class DaemonManager {
   }
 
   ensure(): Promise<EnsureResult> {
-    return (this.ensurePromise ??= this.runEnsure().finally(() => { this.ensurePromise = null; }));
+    return this.restartPromise ?? (this.ensurePromise ??= this.runEnsure().finally(() => { this.ensurePromise = null; }));
   }
 
   // Poll /health until the daemon is down or the deadline passes. Returns true if it went down.
@@ -51,19 +52,17 @@ export class DaemonManager {
   }
 
   // Restart the daemon: graceful HTTP shutdown (preferred — works on Windows) → else SIGTERM → wait for /health
-  // down → SIGKILL if it won't die → spawn a new daemon via ensure().
-  async restart(): Promise<EnsureResult> {
-    const { deps } = this.opts;
-    if (deps.shutdown) {
-      try { await deps.shutdown(); } catch { /* fall through to signals */ }
-      if (await this.waitDown()) return this.ensure();
-    }
-    const pid = deps.readPid?.() ?? null;
-    if (pid != null) {
-      try { deps.kill?.(pid, "SIGTERM"); } catch { /* already gone */ }
-      if (!(await this.waitDown())) { try { deps.kill?.(pid, "SIGKILL"); } catch { /* */ } await deps.sleep(300); }
-    }
-    return this.ensure();
+  // down → SIGKILL if it won't die → spawn a new daemon via runEnsure().
+  restart(): Promise<EnsureResult> {
+    return this.restartPromise ??= this.runRestart().finally(() => { this.restartPromise = null; });
+  }
+
+  private async runRestart(): Promise<EnsureResult> {
+    // Windows opened during the restart join this promise instead of spawning
+    // while stop() is waiting for the old daemon to disappear.
+    if (this.ensurePromise) await this.ensurePromise;
+    await this.stop();
+    return this.runEnsure();
   }
 
   // Stop the daemon WITHOUT respawning. graceful HTTP shutdown → else SIGTERM → SIGKILL fallback. Used before an

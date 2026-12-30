@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld("rookery", {
   platform: process.platform,
   win: {
     slot: Number(process.argv.find((arg) => arg.startsWith("--rookery-slot="))?.split("=")[1] ?? 0),
+    presence: (connected: boolean, view?: WindowTarget) => ipcRenderer.send("win:presence", connected, view),
     open: (target?: WindowTarget) => ipcRenderer.send("win:new", target),
     takeTarget: () => ipcRenderer.invoke("win:takeTarget") as Promise<WindowTarget | undefined>,
     minimize: () => ipcRenderer.send("win:minimize"),

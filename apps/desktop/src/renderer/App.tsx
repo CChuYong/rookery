@@ -15,7 +15,9 @@ import type { SourceItem } from "@daemon/core/source-intake.js";
 import type { Automation } from "@daemon/persistence/repositories.js";
 import type { CapabilityPreviewTarget, CapabilityTarget } from "@daemon/core/capabilities/types.js";
 import type { CommandAction } from "@daemon/core/capabilities/commands.js";
-import { useStore } from "./store/store.js";
+import { useStore, OVERRIDES_KEY, loadOverrides } from "./store/store.js";
+import { changedResource, type SharedResource } from "./lib/window-sync.js";
+import { changedSettingKeys, toSettingsDraft } from "./lib/settings-draft.js";
 import { workflowAgentKey } from "./store/reduce.js";
 import { baseName } from "./lib/path.js";
 import { resolveMasterControls } from "./lib/master-controls.js";
@@ -365,14 +367,19 @@ export function App({ target }: { target?: WindowTarget } = {}): JSX.Element {
   const doRestart = async () => { setRestarting(true); try { await window.rookery.daemon.restart(); } finally { setRestarting(false); setRestartConfirm(false); } };
   // OS notifications on/off (local). The onEvent closure always reads the latest value via ref.
   const [notifyOn, setNotifyOn] = useState(() => localStorage.getItem("rookery.notify") !== "0");
+  const peers = useRef<BroadcastChannel | null>(null);
+  useEffect(() => {
+    const onStorage = ({ key }: StorageEvent) => {
+      if (key === "rookery.notify") setNotifyOn(localStorage.getItem(key) !== "0");
+      if (key === "rookery.prefs") void usePrefsStore.persist.rehydrate();
+      if (key === OVERRIDES_KEY) useStore.setState({ overrides: loadOverrides() });
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
   const notifyRef = useRef(notifyOn);
   notifyRef.current = notifyOn;
   const toggleNotify = () => setNotifyOn((v) => { localStorage.setItem("rookery.notify", v ? "0" : "1"); return !v; });
-  // Notification click → jump to the target: worker (Repos view) or session (Sessions view — attention-queue tier-0 notify).
-  useEffect(() => window.rookery.onNotifyClick((target) => {
-    if (target.sessionId) useStore.getState().navigate({ overlay: null, showRepos: false, sessionId: target.sessionId });
-    else if (target.workerId) useStore.getState().navigate({ overlay: null, showRepos: true, subId: target.workerId });
-  }), []);
   // Reset edit state when leaving the automation overlay — so re-entering shows the list instead of a stale form.
   useEffect(() => { if (overlay !== "automation") setEditJob(null); }, [overlay]);
   // When the spawn modal opens, load the base-branch candidates for that repo.
@@ -394,6 +401,12 @@ export function App({ target }: { target?: WindowTarget } = {}): JSX.Element {
   const termPageKey = showRepos
     ? (s.activeWorkerId && s.fleet[s.activeWorkerId] ? s.activeWorkerId : null)
     : (s.activeSessionId ?? null);
+  useEffect(() => {
+    const view: WindowTarget | undefined = termPageKey && !overlay
+      ? { kind: showRepos ? "worker" : "session", id: termPageKey }
+      : undefined;
+    window.rookery.win?.presence?.(s.daemon === "up", view);
+  }, [termPageKey, showRepos, overlay, s.daemon]);
   const activeTab = useWsStore((s) => (termPageKey ? s.byPage[termPageKey]?.activeTabId ?? "agent" : "agent"));
   // Click a filename chip on a tool card → open it as a file tab in the current page (session cwd / worker worktree). Disabled if there's no page.
   // Stable per page (memo effect). No page → undefined (preserves the "file-open disabled" meaning).
@@ -662,6 +675,10 @@ export function App({ target }: { target?: WindowTarget } = {}): JSX.Element {
           void c.request({ type: "fleet.list" }).then((r) => useStore.getState().setFleet(r.fleet ?? [])).catch(() => {});
         }
       },
+      (type) => {
+        const resource = changedResource(type);
+        if (resource) peers.current?.postMessage(resource);
+      },
     );
     client = c;
     setImageClient(c);
@@ -676,6 +693,7 @@ export function App({ target }: { target?: WindowTarget } = {}): JSX.Element {
       void c.request({ type: "session.list" }).then((r) => { useStore.getState().setSessions(r.sessions ?? []); useStore.getState().seedRunningFromSessions(r.sessions ?? []); }).catch(() => useStore.getState().setSessionsLoadFailed(true));
       void c.request({ type: "fleet.list" }).then((r) => useStore.getState().setFleet(r.fleet ?? [])).catch(() => useStore.getState().setFleetLoadFailed(true));
       void c.request({ type: "repos.list" }).then((r) => useStore.getState().setRepos(r.repos ?? [])).catch(() => useStore.getState().setReposLoadFailed(true));
+      window.rookery.win?.presence?.(true); // register before pending interactions are replayed
       c.send({ type: "events.subscribe" }); // global channel: receive all session/fleet events
       pollUsage(c);
       void c.request({ type: "settings.get" }).then((r) => useStore.getState().setSettings(r.settings)).catch(() => useStore.getState().setSettingsLoadFailed(true));
@@ -842,6 +860,28 @@ export function App({ target }: { target?: WindowTarget } = {}): JSX.Element {
       (e: unknown) => { useStore.getState().setSettingsLoadFailed(true); throw e; },
     );
   }, []);
+  useEffect(() => {
+    if (typeof BroadcastChannel === "undefined") return;
+    const channel = new BroadcastChannel("rookery.snapshots");
+    peers.current = channel;
+    channel.onmessage = ({ data }: MessageEvent<SharedResource>) => {
+      const c = client;
+      if (!c || useStore.getState().daemon !== "up") return; // reconnect seeds all snapshots
+      switch (data) {
+        case "sessions": refetchSessions(); break;
+        case "fleet": refetchFleet(); break;
+        case "repos": void loadRepos().catch(() => {}); break;
+        case "settings":
+          void loadSettings().catch(() => {});
+          void c.request({ type: "mcp.status" }).then((m) => useStore.getState().setMcpStatus({ scope: m.scope, url: m.url })).catch(() => {});
+          void c.request({ type: "codex.authStatus" }).then((r) => useStore.getState().setCodexAuthStatus(r.status ?? "unavailable")).catch(() => {});
+          void requestStatusChecks(c).catch(() => {});
+          break;
+      }
+    };
+    return () => { peers.current = null; channel.close(); };
+  }, [refetchSessions, refetchFleet, loadRepos, loadSettings]);
+
   // Retry hook for AutomationPage's load-failed row (audit #14) — no other refetch path existed for automation.list.
   const refetchAutomations = useCallback((): Promise<void> => {
     const c = client;
@@ -939,6 +979,12 @@ export function App({ target }: { target?: WindowTarget } = {}): JSX.Element {
     useStore.getState().navigate({ overlay: null, showRepos: true, subId: id });
     loadWorkerHistory(id);
   }, [loadWorkerHistory]);
+  // Use the same history loading path as a sidebar click, even when the
+  // originally matching window was closed before the notification was clicked.
+  useEffect(() => window.rookery.onNotifyClick(({ sessionId, workerId }) => {
+    if (sessionId) select(sessionId);
+    else if (workerId) selectSub(workerId);
+  }), [select, selectSub]);
   // Right-click "Fork" → open the Fork dialog. Workers persist model/effort as columns, so those ride along in worker.fork.
   const forkSub = useCallback((id: string) => {
     const provider = useStore.getState().fleet[id]?.provider ?? "claude";
@@ -1085,12 +1131,15 @@ export function App({ target }: { target?: WindowTarget } = {}): JSX.Element {
   const saveSettings = useCallback((next: SettingsValues): Promise<void> => {
     const c = client;
     if (!c) { toast.error(tRef.current("toast.saveFailed")); return Promise.reject(new Error("not connected")); }
-    return c.request({ type: "settings.set", settings: next }).then((r) => {
+    // A full form could revert unrelated settings saved concurrently in a peer.
+    const saved = s.settings;
+    const settings = saved ? Object.fromEntries(changedSettingKeys(next, toSettingsDraft(saved)).map((key) => [key, next[key]])) : next;
+    return c.request({ type: "settings.set", settings }).then((r) => {
       useStore.getState().setSettings(r.settings);
       // A scope change (mcpExposure) reconciles the External MCP server daemon-side → refetch the URL/status.
       void c.request({ type: "mcp.status" }).then((m) => useStore.getState().setMcpStatus({ scope: m.scope, url: m.url })).catch(() => {});
     }, (e) => { toast.error(tRef.current("toast.saveFailed"), String(e)); throw e; });
-  }, []);
+  }, [s.settings]);
   // Write-only secret saves (API keys, tokens): resolve once the daemon stored the value — the Settings page clears the
   // field only then (audit #94). The follow-up status refetch runs on its own; its failure isn't a failed save.
   const saveSecret = (patch: Extract<ClientMessage, { type: "settings.set" }>["settings"], refetch?: (c: WsClient) => Promise<void>): Promise<void> => {

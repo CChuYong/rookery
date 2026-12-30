@@ -192,3 +192,16 @@ describe("DaemonManager", () => {
     expect(r).toBe("spawned");
   });
 });
+
+it("coalesces restart requests and windows opened during a restart", async () => {
+  const { d, spawned } = deps([false, false, true]);
+  let shutdowns = 0;
+  const manager = new DaemonManager({
+    host: "127.0.0.1", port: 8787, nodePath: "node", daemonEntry: "/d.js",
+    deps: { ...d, shutdown: async () => { shutdowns++; return true; } },
+  });
+  const results = await Promise.all([manager.restart(), manager.ensure(), manager.restart()]);
+  expect(results).toEqual(["spawned", "spawned", "spawned"]);
+  expect(shutdowns).toBe(1);
+  expect(spawned).toHaveLength(1);
+});

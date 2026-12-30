@@ -297,3 +297,13 @@ describe("Cmd+W on Settings goes through the leave guard (round 2)", () => {
     expect(close).toHaveBeenCalledTimes(1);
   });
 });
+
+it("updates untouched settings from another window while preserving local edits", () => {
+  const onSave = vi.fn();
+  const view = render(<SettingsPage {...base} onSave={onSave} />);
+  fireEvent.change(screen.getByDisplayValue("rookery"), {target:{value:"local"}});
+  view.rerender(<SettingsPage {...base} onSave={onSave} settings={{...base.settings, workerModel:"remote"}} />);
+  expect(screen.getByText("저장 안 된 변경 1개")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", {name:"저장"}));
+  expect(onSave).toHaveBeenCalledWith(expect.objectContaining({masterName:"local", workerModel:"remote"}));
+});
