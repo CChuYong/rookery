@@ -98,6 +98,7 @@ export interface RookeryApps {
 
 // Type of window.rookery.win — custom window controls for the frameless Windows/Linux builds.
 export interface RookeryWin {
+  slot: number;
   minimize(): void;
   maximize(): void; // toggles maximize/restore
   close(): void;

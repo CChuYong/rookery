@@ -1,3 +1,4 @@
+import { windowKey } from "./lib/window-storage.js";
 import type { ImageRef } from "@daemon/core/image-input.js";
 import type { SelectedAttachment } from "./lib/image-import.js";
 import { setImageClient } from "./lib/image-client.js";
@@ -418,7 +419,7 @@ export function App(): JSX.Element {
   const wsRoot = wsRootRaw ?? "";
   const treeVersion = useTreeVersion(wsRootRaw); // fs-watch bump for the dockable files/git panels (parity with RightSidebar)
   const viewport = useViewportSize();
-  const [collapsed, setCollapsed] = useState(() => localStorage.getItem("rookery.sidebar") === "1");
+  const [collapsed, setCollapsed] = useState(() => localStorage.getItem(windowKey("rookery.sidebar")) === "1");
   const leftPanel = useResizableWidth("rookery.leftWidth", 252, {
     min: SIDEBAR_MIN_WIDTH,
     max: sidebarMaxForViewport(viewport.width),
@@ -428,7 +429,7 @@ export function App(): JSX.Element {
   const shortViewport = isShortViewport(viewport.height);
   const toggleSidebar = () =>
     setCollapsed((v) => {
-      localStorage.setItem("rookery.sidebar", v ? "0" : "1");
+      localStorage.setItem(windowKey("rookery.sidebar"), v ? "0" : "1");
       return !v;
     });
   // Resource monitor: polls via IPC (resources:get). Faster when the popover is open, paused when the window is hidden.

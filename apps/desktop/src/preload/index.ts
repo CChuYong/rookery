@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld("rookery", {
   // Platform string + custom window controls (frameless Windows/Linux builds; macOS uses native traffic lights).
   platform: process.platform,
   win: {
+    slot: Number(process.argv.find((arg) => arg.startsWith("--rookery-slot="))?.split("=")[1] ?? 0),
     minimize: () => ipcRenderer.send("win:minimize"),
     maximize: () => ipcRenderer.send("win:maximize"),
     close: () => ipcRenderer.send("win:close"),

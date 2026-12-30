@@ -1,6 +1,7 @@
+import { windowKey } from "./window-storage.js";
 export interface ViewState { showRepos: boolean; sessionId: string | null; subId: string | null }
 
-const KEY = "rookery.view";
+const KEY = windowKey("rookery.view");
 
 // Last viewed location (tab/session/worker). Restoration is validated by App against the session and fleet lists before being applied.
 export function readViewState(): ViewState | null {

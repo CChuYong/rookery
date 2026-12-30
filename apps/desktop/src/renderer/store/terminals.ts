@@ -1,3 +1,4 @@
+import { windowKey } from "../lib/window-storage.js";
 import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
 
@@ -112,7 +113,7 @@ export const useTermStore = create<TermStore>()(
       requestShell_: (key) => set((s) => ({ shellRequests: { ...s.shellRequests, [key]: (s.shellRequests[key] ?? 0) + 1 } })),
     }),
     {
-      name: "rookery.term",
+      name: windowKey("rookery.term"),
       version: 1,
       // single v1 version — hook reserved for future schema changes (currently a no-op).
       migrate: (persisted) => persisted as { layout: TermState["layout"]; height: number },

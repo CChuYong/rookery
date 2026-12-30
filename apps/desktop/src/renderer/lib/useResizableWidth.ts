@@ -1,3 +1,4 @@
+import { windowKey } from "./window-storage.js";
 import { useState } from "react";
 import type { PointerEvent as ReactPointerEvent, KeyboardEvent as ReactKeyboardEvent } from "react";
 
@@ -32,10 +33,11 @@ export interface ResizeHandleBindings {
 // side="left": sidebar is on the left → handle at the right edge, dragging right widens it.
 // side="right": sidebar is on the right → handle at the left edge, dragging left widens it.
 export function useResizableWidth(
-  key: string,
+  storageKey: string,
   initial: number,
   opts: { min: number; max: number; side: "left" | "right" },
 ): { width: number; startDrag: (e: ReactPointerEvent) => void; resizing: boolean; handle: ResizeHandleBindings } {
+  const key = windowKey(storageKey);
   const [width, setWidth] = useState(() => {
     const saved = Number.parseInt(localStorage.getItem(key) ?? "", 10);
     // Keep the user's preferred width even when the current viewport forces a

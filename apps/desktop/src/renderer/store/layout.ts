@@ -1,3 +1,4 @@
+import { windowKey } from "../lib/window-storage.js";
 import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
 import { rootColumnGroupIds, type GridNode, type SerializedGrid } from "../workspace/dock-layout.js";
@@ -78,7 +79,7 @@ export const useLayoutStore = create<LayoutStore>()(
       prune_: (known) => set((s) => pruneLayouts(s, known)),
     }),
     {
-      name: "rookery.layout",
+      name: windowKey("rookery.layout"),
       version: 2,
       storage: createJSONStorage(() => localStorage),
       // Backfill missing fields so a partial persist isn't discarded (same guard as store/workspace.ts), and drop

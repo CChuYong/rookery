@@ -27,3 +27,11 @@ export function loadWindowState(deps: { read: () => string | null; displays: Dis
 export function serializeWindowState(bounds: { x: number; y: number; width: number; height: number }, maximized: boolean): string {
   return JSON.stringify({ ...bounds, maximized });
 }
+
+// Keep persisted state bounded by peak simultaneous windows, independent of Electron's increasing ids.
+export function nextWindowSlot(occupied: number[]): number {
+  const used = new Set(occupied);
+  let slot = 0;
+  while (used.has(slot)) slot++;
+  return slot;
+}
