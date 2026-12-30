@@ -30,6 +30,16 @@ npm test             # vitest run  (jsdom, globals, test/setup.ts loads jest-dom
 
 > **State persistence (restore on restart)**: renderer UI state uses **zustand `persist`** (localStorage, synchronous restore → no flicker) — workspace tabs/right sidebar (`store/workspace.ts`, `rookery.ws`), terminal **layout (tab count + open) + height** (`store/terminals.ts`, `rookery.term`). The live `byPage` (which includes PTY ids) is **volatile** (not saved) — since terminals die when the PTY exits, only the slots are restored by **spawning N new shells on the page's first view** (no scrollback; on reload, live PTYs are reconnected via `term.list`). The last-viewed location is `lib/view-state.ts` (`rookery.view`) — **SAVE is gated until after restore** (to prevent the mount-time initial value from overwriting the saved value). Window size/position/maximized state is stored by **main's** `window-state.ts` in `~/.rookery/window-state.json` (off-screen clamp, `getNormalBounds`). All restores are **validated before being applied** (session exists, within a display); dead pages are cleaned up by `pruneWsPages`/`pruneLayout` after sessions·fleet arrive. persist is defended against schema changes via `version`+`migrate`.
 
+## Multiple windows
+
+Open a window with Cmd/Ctrl+Shift+N, the sidebar window button, or **Open in new window** on a session or Worker. Cmd/Ctrl+N still opens New Session. Startup opens one window. A targeted window consumes its internal id once and checks it against the initial lists. Reload restores subsequent navigation.
+
+- Main owns one DaemonManager and assigns each BrowserWindow the lowest unused slot. Slot 0 keeps the original keys and bounds file. Additional slots use `windowKey()` for drafts, tabs, tree state, attention dismissals, panel sizes, layouts and view, plus `window-state-<slot>.json` for bounds. Reopening a slot recovers its saved state.
+- IPC ownership follows WebContents. Each window has its own WorkspaceManager and TerminalManager. Reload releases watches and reconnects to live shells. Destroying the window kills only its shells. Do not broadcast PTY data or use a slot as an IPC authorization check.
+- Each renderer subscribes to daemon events. For acknowledged mutations without a corresponding live update, `renderer/lib/window-sync.ts` selects a snapshot name to broadcast. Peers refetch through their authenticated sockets. Keep secrets and request bodies out of this channel. Language, notification preference and per-session overrides are shared via storage events.
+- Main selects one connected renderer for OS alerts. A click prefers a window displaying that conversation.
+- Run the optional macOS integration check in `scripts/smoke-desktop-windows.mjs` after both builds. Its header lists the commands. It uses a temporary profile, an ephemeral daemon port and a fake model.
+
 ## Daemon spawn & Node 22 ABI (`src/main/daemon-manager.ts`)
 
 Because of `better-sqlite3` (native, ABI 127), the daemon **cannot run on Electron's built-in Node** → it must be spawned with an external Node 22.
