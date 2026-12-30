@@ -1,3 +1,4 @@
+import type { WindowTarget } from "../window-target.js";
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 contextBridge.exposeInMainWorld("rookery", {
   daemon: {
@@ -9,6 +10,8 @@ contextBridge.exposeInMainWorld("rookery", {
   platform: process.platform,
   win: {
     slot: Number(process.argv.find((arg) => arg.startsWith("--rookery-slot="))?.split("=")[1] ?? 0),
+    open: (target?: WindowTarget) => ipcRenderer.send("win:new", target),
+    takeTarget: () => ipcRenderer.invoke("win:takeTarget") as Promise<WindowTarget | undefined>,
     minimize: () => ipcRenderer.send("win:minimize"),
     maximize: () => ipcRenderer.send("win:maximize"),
     close: () => ipcRenderer.send("win:close"),

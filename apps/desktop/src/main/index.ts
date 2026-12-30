@@ -1,6 +1,7 @@
 import { readSelectedAttachment } from "./selected-attachment.js";
 import { app, BrowserWindow, ipcMain, dialog, Notification, screen, shell, session } from "electron";
 import { buildCsp, isAllowedNavigation, decideWindowOpen } from "./csp.js";
+import { parseTarget, type WindowTarget } from "../window-target.js";
 import { nextWindowSlot, loadWindowState, serializeWindowState } from "./window-state.js";
 import { routeWindowShortcut, windowShortcut } from "./window-shortcuts.js";
 import { join, resolve, dirname } from "node:path";
@@ -424,6 +425,7 @@ interface WindowOwner {
   workspace: WorkspaceManager;
   terminals: TerminalManager;
   closeTabReady: boolean;
+  target?: WindowTarget;
 }
 const owners = new Map<Electron.WebContents, WindowOwner>();
 function owner({ sender }: { sender: Electron.WebContents }): WindowOwner {
@@ -436,7 +438,19 @@ ipcMain.on("win:closeTabReady", (e, ready: unknown) => {
   if (value) value.closeTabReady = ready === true;
 });
 
-function createWindow(): void {
+ipcMain.on("win:new", (e, input: unknown) => {
+  if (!owners.has(e.sender)) return;
+  const target = parseTarget(input);
+  if (input === undefined || target) createWindow(target);
+});
+ipcMain.handle("win:takeTarget", (e) => {
+  const resources = owner(e);
+  const target = resources.target;
+  resources.target = undefined;
+  return target;
+});
+
+function createWindow(target?: WindowTarget): void {
   const slot = nextWindowSlot([...owners.values()].map((o) => o.slot));
   const stateFile = join(HOME, slot === 0 ? "window-state.json" : `window-state-${slot}.json`);
   const st = loadWindowState({
@@ -478,7 +492,7 @@ function createWindow(): void {
   const send = (channel: string, payload: unknown) => {
     if (!contents.isDestroyed()) contents.send(channel, payload);
   };
-  const resources = { slot, workspace: createWorkspace(send), terminals: createTerminals(send), closeTabReady: false };
+  const resources: WindowOwner = { slot, target, workspace: createWorkspace(send), terminals: createTerminals(send), closeTabReady: false };
   owners.set(contents, resources);
   const resetRenderer = () => {
     resources.closeTabReady = false;

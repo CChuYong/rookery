@@ -1,4 +1,4 @@
-import { PanelLeft, ChevronLeft, ChevronRight, MessageSquare, FolderGit2, Plus } from "lucide-react";
+import { AppWindow, PanelLeft, ChevronLeft, ChevronRight, MessageSquare, FolderGit2, Plus } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { cn } from "../lib/cn.js";
 import { useT } from "../i18n/provider.js";
@@ -53,6 +53,9 @@ export function SidebarRail(p: {
       {navBtn(t("app.navSessions"), MessageSquare, p.view === "sessions", p.sessionsUnread, p.onSessions)}
       {navBtn(t("app.navRepos"), FolderGit2, p.view === "repos", p.reposUnread, p.onRepos)}
       {navBtn(p.newLabel, Plus, p.newActive, false, p.onNew)}
+      <button onClick={() => window.rookery.win.open()} aria-label={t("app.newWindow")} aria-keyshortcuts={APP_SHORTCUT.newWindow.aria()} title={withShortcut(t("app.newWindow"), APP_SHORTCUT.newWindow.label())} className={plain}>
+        <AppWindow size={14} />
+      </button>
     </>
   );
 }

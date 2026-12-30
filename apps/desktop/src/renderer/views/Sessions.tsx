@@ -472,6 +472,7 @@ function SessionsImpl(p: {
             // Pin is in the menu too: the hover Pin button is out of the tab order, so this is its keyboard path.
             ...(p.onPin ? [{ label: menuSession.pinned ? t("sessions.unpin") : t("sessions.pin"), onClick: () => p.onPin!(menu.id, !menuSession.pinned) }] : []),
             { label: t("sessions.rename"), shortcut: { label: SHORTCUT.rename.label(), aria: SHORTCUT.rename.aria }, onClick: () => setRenaming({ id: menu.id, value: sessName(menuSession) }) },
+            { label: t("app.openInNewWindow"), onClick: () => window.rookery.win.open({ kind: "session", id: menu.id }) },
             { label: t("sessions.fork"), onClick: () => p.onFork?.(menu.id) },
             { label: menuSession.archived ? t("sessions.unarchive") : t("sessions.archive"), onClick: () => p.onArchive?.(menu.id, !menuSession.archived) },
             { label: t("sessions.deleteEllipsis"), danger: true, shortcut: { label: SHORTCUT.delete.label(), aria: SHORTCUT.delete.aria() }, onClick: () => setConfirm({ id: menu.id, name: sessName(menuSession) }) },

@@ -1,3 +1,4 @@
+import type { WindowTarget } from "../../window-target.js";
 import { windowKey } from "./window-storage.js";
 export interface ViewState { showRepos: boolean; sessionId: string | null; subId: string | null }
 
@@ -27,4 +28,10 @@ export function writeViewState(v: ViewState): void {
 // instead of flashing the New Session page (audit #43).
 export function hasRestorableView(v: ViewState | null): boolean {
   return !!v && (v.sessionId !== null || v.subId !== null);
+}
+
+export function targetView(target: WindowTarget): ViewState {
+  return target.kind === "worker"
+    ? { showRepos: true, sessionId: null, subId: target.id }
+    : { showRepos: false, sessionId: target.id, subId: null };
 }

@@ -1,3 +1,4 @@
+import type { WindowTarget } from "../../window-target.js";
 // Type of window.rookery.ws. The declare global block in App.tsx splices this interface into rookery.
 export interface RookeryWs {
   resolveRoot(opts: { subId?: string; cwd?: string }): Promise<string>;
@@ -99,6 +100,8 @@ export interface RookeryApps {
 // Type of window.rookery.win — custom window controls for the frameless Windows/Linux builds.
 export interface RookeryWin {
   slot: number;
+  open(target?: WindowTarget): void;
+  takeTarget(): Promise<WindowTarget | undefined>;
   minimize(): void;
   maximize(): void; // toggles maximize/restore
   close(): void;

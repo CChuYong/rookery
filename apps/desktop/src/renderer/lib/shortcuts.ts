@@ -56,6 +56,7 @@ const modLabel = (key: string): string => (isMacPlatform() ? `⌘${key}` : `Ctrl
 const modAria = (key: string): string => (isMacPlatform() ? `Meta+${key}` : `Control+${key}`);
 export const APP_SHORTCUT = {
   toggleSidebar: { label: () => modLabel("B"), aria: () => modAria("B") },
+  newWindow: { label: () => (isMacPlatform() ? "⇧⌘N" : "Ctrl+Shift+N"), aria: () => (isMacPlatform() ? "Meta+Shift+N" : "Control+Shift+N") },
   newSession: { label: () => modLabel("N"), aria: () => modAria("N") },
   settings: { label: () => modLabel(","), aria: () => modAria(",") },
   terminal: { label: () => (isMacPlatform() ? "⌃`" : "Ctrl+`"), aria: () => "Control+`" },

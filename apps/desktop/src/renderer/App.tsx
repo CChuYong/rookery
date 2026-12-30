@@ -1,3 +1,4 @@
+import type { WindowTarget } from "../window-target.js";
 import { windowKey } from "./lib/window-storage.js";
 import type { ImageRef } from "@daemon/core/image-input.js";
 import type { SelectedAttachment } from "./lib/image-import.js";
@@ -7,7 +8,7 @@ import type { SpeedPreference } from "@daemon/core/speed.js";
 import { persistSpeedPreference, type SpeedWriteState } from "./lib/speed-preference.js";
 import { defaultSpeed } from "./lib/speed.js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { PanelLeftClose, ChevronLeft, ChevronRight, Plus, Loader2, MessageSquare, FolderGit2, X } from "lucide-react";
+import { AppWindow, PanelLeftClose, ChevronLeft, ChevronRight, Plus, Loader2, MessageSquare, FolderGit2, X } from "lucide-react";
 import type { SettingsValues } from "@daemon/core/settings.js";
 import type { ClientMessage } from "@daemon/protocol/messages.js";
 import type { SourceItem } from "@daemon/core/source-intake.js";
@@ -79,7 +80,7 @@ import { useWsStore, pruneWsPages } from "./store/workspace.js";
 import { useLayoutStore } from "./store/layout.js";
 import { useDraftStore, pruneDrafts, clearAcceptedDraft } from "./store/drafts.js";
 import { switchSpawnRepo, openSpawnedWorker } from "./lib/spawn-navigation.js";
-import { readViewState, writeViewState, hasRestorableView } from "./lib/view-state.js";
+import { targetView, readViewState, writeViewState, hasRestorableView } from "./lib/view-state.js";
 import { WorkspaceTab } from "./components/WorkspaceTab.js";
 import { TabBar } from "./components/TabBar.js";
 import { isDockableEnabled } from "./lib/flags.js";
@@ -212,7 +213,7 @@ type AppSelected = Pick<
   | "capabilityGeneration"
 >;
 
-export function App(): JSX.Element {
+export function App({ target }: { target?: WindowTarget } = {}): JSX.Element {
   const s = useStore(
     useShallow(
       (st): AppSelected => ({
@@ -460,7 +461,7 @@ export function App(): JSX.Element {
   const restoredView = useRef(false);
   // A saved location may still be restored once both lists arrive: until then the empty main area shows a
   // conversation skeleton rather than flashing (and focusing) the New Session page (audit #43).
-  const [restorePending, setRestorePending] = useState(() => hasRestorableView(readViewState()));
+  const [restorePending, setRestorePending] = useState(() => !!target || hasRestorableView(readViewState()));
   const restoredTermPages = useRef<Set<string>>(new Set());
   const loadWorkerHistory = useCallback((workerId: string, connection: WsClient | null = client): void => {
     if (!connection) return;
@@ -532,18 +533,20 @@ export function App(): JSX.Element {
     useLayoutStore.getState().prune_(known); // dockable-panes: drop layouts for dead pages
     // Restore the viewing location — only what still exists. Restore only sets the location, so we must also seed that conversation's transcript
     // (otherwise on first run the restored worker/session conversation pane looks empty until you click it again (selectSub)).
-    const v = readViewState();
+    const v = target ? targetView(target) : readViewState();
     if (!v) return;
-    if (v.subId && s.fleet[v.subId]) {
+    if (v.showRepos && v.subId && s.fleet[v.subId]) {
+      if (target) useWsStore.getState().setActive_(v.subId, "agent");
       const subId = v.subId;
       useStore.getState().restoreLocation({ overlay: null, showRepos: true, sessionId: null, subId, repoId: null });
       loadWorkerHistory(subId);
     } else if (v.sessionId && s.sessions.some((x) => x.id === v.sessionId)) {
       const sessionId = v.sessionId;
+      if (target) useWsStore.getState().setActive_(sessionId, "agent");
       useStore.getState().restoreLocation({ overlay: null, showRepos: v.showRepos, sessionId, subId: null, repoId: null });
       void client?.request({ type: "session.history", sessionId }).then((r) => useStore.getState().seedHistory(sessionId, r.events ?? [])).catch(() => useStore.getState().setHistoryLoadFailed(sessionId, true));
     }
-  }, [s.daemon, s.sessionsLoaded, s.fleetLoaded, loadWorkerHistory]);
+  }, [s.daemon, s.sessionsLoaded, s.fleetLoaded, loadWorkerHistory, target]);
 
   // When the active conversation pane changes, prefetch and cache that context's slash command/skill candidates (for / autocomplete).
   const commandsTarget = useRef<string | null>(null);
@@ -1349,9 +1352,12 @@ export function App(): JSX.Element {
         <div className="mac-drag-strip drag absolute inset-x-0 top-0 h-10" />
         {!collapsed && (
           // Same strip as the traffic lights: back/forward + collapse sit at its right edge, using the window-chrome row
-          // instead of a second one below it. Back/forward stay at every sidebar width (audit #10; 3 x 24px fit the
+          // instead of a second one below it. Back/forward stay at every sidebar width (audit #10; 4 x 24px fit the
           // 220px minimum next to the traffic lights). The attention bell lives in the status bar (audit #19 #20).
           <div className="absolute inset-x-0 top-0 z-20 flex h-10 items-center justify-end gap-0.5 pr-2">
+            <button onClick={() => window.rookery.win.open()} aria-label={t("app.newWindow")} aria-keyshortcuts={APP_SHORTCUT.newWindow.aria()} title={withShortcut(t("app.newWindow"), APP_SHORTCUT.newWindow.label())} className="no-drag flex h-6 w-6 items-center justify-center rounded-md text-muted hover:bg-raised hover:text-fg-dim">
+              <AppWindow size={14} />
+            </button>
             <button onClick={goBack} disabled={!canBack} aria-label={t("app.back")} title={t("app.back")} className="no-drag flex h-6 w-6 items-center justify-center rounded-md text-muted enabled:hover:bg-raised enabled:hover:text-fg-dim disabled:opacity-25">
               <ChevronLeft size={14} />
             </button>

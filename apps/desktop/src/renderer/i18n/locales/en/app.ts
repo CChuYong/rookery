@@ -1,5 +1,7 @@
 import type { Catalog } from "../../types.js";
 export default {
+  "app.newWindow": "New window",
+  "app.openInNewWindow": "Open in new window",
   "app.badNode": "Couldn't find a compatible Node — the Rookery daemon requires Node 22 (check your PATH's node version).",
   "app.daemonConnectFailed": "Couldn't connect to the daemon — retry, or check ~/.rookery/daemon.log.",
   "app.selectSession": "Select a session",
