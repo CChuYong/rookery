@@ -1,3 +1,4 @@
+import { windowKey } from "../lib/window-storage.js";
 import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
 
@@ -38,7 +39,7 @@ export const useRepoTreeStore = create<RepoTreeState>()(
         }),
     }),
     {
-      name: "rookery.repotree",
+      name: windowKey("rookery.repotree"),
       version: 1,
       migrate: (persisted) => persisted as RepoTreeState,
       storage: createJSONStorage(() => localStorage),

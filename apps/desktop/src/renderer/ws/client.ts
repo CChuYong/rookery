@@ -11,7 +11,7 @@ export interface SocketLike {
   onclose: (() => void) | null;
 }
 
-type Pending = { resolve: (m: ServerMessage) => void; reject: (e: unknown) => void };
+type Pending = { type: RequestType; resolve: (m: ServerMessage) => void; reject: (e: unknown) => void };
 
 export class WsClient {
   private sock: SocketLike | null = null;
@@ -28,6 +28,7 @@ export class WsClient {
   constructor(
     private readonly connect: () => SocketLike,
     private readonly onEvent: (e: CoreEvent) => void,
+    private readonly onSuccess?: (type: RequestType) => void,
   ) {}
 
   onOpen(cb: () => void): void { this.onOpenCb = cb; }
@@ -91,8 +92,10 @@ export class WsClient {
       return;
     }
     if (msg.reqId && this.pending.has(msg.reqId)) {
-      this.pending.get(msg.reqId)!.resolve(msg);
+      const pending = this.pending.get(msg.reqId)!;
       this.pending.delete(msg.reqId);
+      pending.resolve(msg);
+      this.onSuccess?.(pending.type);
     }
   }
 
@@ -116,7 +119,7 @@ export class WsClient {
     if (!open) return Promise.reject(new Error("not connected"));
     const reqId = `q${this.seq++}`;
     return new Promise<RequestResultMap[K]>((resolve, reject) => {
-      this.pending.set(reqId, { resolve: resolve as (m: ServerMessage) => void, reject });
+      this.pending.set(reqId, { type: msg.type, resolve: resolve as (m: ServerMessage) => void, reject });
       try {
         this.sock!.send(JSON.stringify({ ...msg, reqId }));
       } catch (e) {

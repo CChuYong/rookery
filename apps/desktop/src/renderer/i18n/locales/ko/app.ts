@@ -1,5 +1,7 @@
 import type { Catalog } from "../../types.js";
 export default {
+  "app.newWindow": "새 창",
+  "app.openInNewWindow": "새 창에서 열기",
   "app.badNode": "호환되는 Node를 못 찾았어요 — Rookery 데몬은 Node 22가 필요해요 (PATH의 node 버전을 확인하세요).",
   "app.daemonConnectFailed": "데몬에 연결하지 못했어요 — 다시 시도하거나 ~/.rookery/daemon.log를 확인하세요.",
   "app.selectSession": "세션을 선택하세요",

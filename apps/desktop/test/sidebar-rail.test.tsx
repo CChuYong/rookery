@@ -14,7 +14,7 @@ describe("SidebarRail (audit #19)", () => {
   it("offers expand, back/forward, Sessions, Repos and the new-item entry — nothing the status bar already has", () => {
     render(<SidebarRail {...base} />);
     const names = screen.getAllByRole("button").map((b) => b.getAttribute("aria-label"));
-    expect(names).toEqual(["사이드바 펼치기", "뒤로", "앞으로", "세션", "레포", "새 세션"]);
+    expect(names).toEqual(["사이드바 펼치기", "뒤로", "앞으로", "세션", "레포", "새 세션", "새 창"]);
     for (const gone of ["데몬 재시작", "설정", "자동화", "Capability Center"]) expect(screen.queryByLabelText(gone)).toBeNull();
   });
 

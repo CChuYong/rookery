@@ -40,3 +40,13 @@ describe("routeWindowShortcut (round 2)", () => {
     expect(routeWindowShortcut(null, true)).toBeNull();
   });
 });
+
+it("opens a window with the physical Shift+N chord and leaves plain N for New Session", () => {
+  const n = key({ key: "ㅜ", code: "KeyN", meta: true, shift: true });
+  expect(windowShortcut(n, "darwin")).toBe("newWindow");
+  expect(routeWindowShortcut(windowShortcut(n, "darwin"), false)).toBe("newWindow");
+  expect(windowShortcut({ ...n, control: true, meta: false }, "linux")).toBe("newWindow");
+  expect(windowShortcut({ ...n, shift: false }, "darwin")).toBeNull();
+  expect(windowShortcut({ ...n, isAutoRepeat: true }, "darwin")).toBeNull();
+  expect(windowShortcut({ ...n, alt: true }, "darwin")).toBeNull();
+});

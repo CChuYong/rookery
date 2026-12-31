@@ -163,9 +163,9 @@ interface Store extends AppState {
 }
 
 // DSK-7: Persist per-session overrides to localStorage (kept across reloads) + clean up overrides for sessions that no longer exist.
-const OVERRIDES_KEY = "rookery:overrides";
+export const OVERRIDES_KEY = "rookery:overrides";
 type Overrides = Record<string, { model?: string; effort?: string; permissionMode?: string }>;
-function loadOverrides(): Overrides {
+export function loadOverrides(): Overrides {
   try { return JSON.parse(globalThis.localStorage?.getItem(OVERRIDES_KEY) ?? "{}") as Overrides; } catch { return {}; }
 }
 function saveOverrides(o: Overrides): void {
@@ -181,6 +181,18 @@ const clearUnreadFor = (s: Pick<Store, "sessionAttention" | "attention">, patch:
 });
 const spreadNav = (nav: NavState) => ({ overlay: nav.loc.overlay, showRepos: nav.loc.showRepos, activeSessionId: nav.loc.sessionId, activeWorkerId: nav.loc.subId, repoSettingsId: nav.loc.repoId, navBack: nav.back, navFwd: nav.forward });
 
+// History remembers both sidebar selections. Drop a deleted destination and
+// scrub its inactive selection from surviving locations (including overlays).
+function pruneHistory(state: Store, key: "sessionId" | "subId", missing: (id: string) => boolean) {
+  const prune = (history: Location[]) => history.flatMap((loc) => {
+    const id = loc[key];
+    if (!id || !missing(id)) return [loc];
+    if (!loc.overlay && loc.showRepos === (key === "subId")) return [];
+    return [{ ...loc, [key]: null }];
+  });
+  return { navBack: prune(state.navBack), navFwd: prune(state.navFwd) };
+}
+
 function applyWorkerDeletionState(
   state: Store,
   workerId: string,
@@ -190,7 +202,9 @@ function applyWorkerDeletionState(
   if (phase === "failed") return base;
   const attention = { ...state.attention };
   delete attention[workerId];
-  return { ...base, attention };
+  if (phase !== "completed") return { ...base, attention };
+  return { ...base, attention, activeWorkerId: state.activeWorkerId === workerId ? null : state.activeWorkerId,
+    ...pruneHistory(state, "subId", (id) => id === workerId) };
 }
 
 // Runs a navigation, but when it would change the overlay (leave the current full page) the leave guard decides first.
@@ -253,7 +267,12 @@ export const useStore = create<Store>((set, get) => ({
   authStatusFailed: false,
   setAuthStatusFailed: (v) => set({ authStatusFailed: v }),
   overrides: loadOverrides(),
-  setOverride: (sid, patch) => set((s) => { const overrides = { ...s.overrides, [sid]: { ...s.overrides[sid], ...patch } }; saveOverrides(overrides); return { overrides }; }),
+  setOverride: (sid, patch) => set((s) => {
+    const latest = { ...s.overrides, ...loadOverrides() };
+    const overrides = { ...latest, [sid]: { ...latest[sid], ...patch } };
+    saveOverrides(overrides);
+    return { overrides };
+  }),
   commands: [],
   setCommands: (commands) => set({ commands }),
   attention: {},
@@ -335,7 +354,11 @@ export const useStore = create<Store>((set, get) => ({
     const sessionAttention = Object.fromEntries(Object.entries(s.sessionAttention).filter(([k]) => ids.has(k)));
     // Also clean up running for sessions that vanished (A4) — otherwise a deleted/archived running session lingers in the map forever.
     const running = Object.fromEntries(Object.entries(s.running).filter(([k]) => ids.has(k)));
-    return { sessions, overrides, sessionAttention, running, sessionsLoaded: true, sessionsLoadFailed: false };
+    // Other windows can permanently delete a page while this one is reading it.
+    return { sessions, overrides, sessionAttention, running, sessionsLoaded: true, sessionsLoadFailed: false,
+      activeSessionId: s.activeSessionId && ids.has(s.activeSessionId) ? s.activeSessionId : null,
+      ...pruneHistory(s, "sessionId", (id) => !ids.has(id)),
+    };
   }),
   setSessionsLoadFailed: (v) => set({ sessionsLoadFailed: v }),
   // setActive/setActiveSub are thin aliases over navigate (navigate handles clearing unread). Just patch the id.

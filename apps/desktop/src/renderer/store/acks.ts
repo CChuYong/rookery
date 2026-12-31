@@ -1,3 +1,4 @@
+import { windowKey } from "../lib/window-storage.js";
 import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
 
@@ -26,7 +27,7 @@ export const useAcksStore = create<AcksState>()(
         }),
     }),
     {
-      name: "rookery.acks",
+      name: windowKey("rookery.acks"),
       version: 1,
       migrate: (persisted) => persisted as AcksState,
       storage: createJSONStorage(() => localStorage),

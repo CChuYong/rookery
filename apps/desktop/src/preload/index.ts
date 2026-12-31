@@ -1,3 +1,4 @@
+import type { WindowTarget } from "../window-target.js";
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 contextBridge.exposeInMainWorld("rookery", {
   daemon: {
@@ -8,6 +9,10 @@ contextBridge.exposeInMainWorld("rookery", {
   // Platform string + custom window controls (frameless Windows/Linux builds; macOS uses native traffic lights).
   platform: process.platform,
   win: {
+    slot: Number(process.argv.find((arg) => arg.startsWith("--rookery-slot="))?.split("=")[1] ?? 0),
+    presence: (connected: boolean, view?: WindowTarget) => ipcRenderer.send("win:presence", connected, view),
+    open: (target?: WindowTarget) => ipcRenderer.send("win:new", target),
+    takeTarget: () => ipcRenderer.invoke("win:takeTarget") as Promise<WindowTarget | undefined>,
     minimize: () => ipcRenderer.send("win:minimize"),
     maximize: () => ipcRenderer.send("win:maximize"),
     close: () => ipcRenderer.send("win:close"),

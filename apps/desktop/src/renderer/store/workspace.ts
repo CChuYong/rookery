@@ -1,3 +1,4 @@
+import { windowKey } from "../lib/window-storage.js";
 import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
 import { baseName as basename } from "../lib/path.js";
@@ -156,7 +157,7 @@ export const useWsStore = create<WsStore>()(
       expandAncestors_: (key, filePath, root) => set((s) => expandAncestors(s, key, filePath, root)),
     }),
     {
-      name: "rookery.ws",
+      name: windowKey("rookery.ws"),
       version: 1,
       // Guard against partial persistence: backfill missing fields with defaults (prevents zustand from discarding the persisted state on version mismatch).
       migrate: (persisted) => {

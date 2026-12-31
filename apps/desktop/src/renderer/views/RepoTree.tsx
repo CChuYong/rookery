@@ -376,6 +376,7 @@ function RepoTreeImpl(p: {
           onClose={() => setMenu(null)}
           items={[
             { label: t("repoTree.menuRename"), shortcut: { label: SHORTCUT.rename.label(), aria: SHORTCUT.rename.aria }, onClick: () => setRenaming({ id: menu.id, value: menuSub.label }) },
+            { label: t("app.openInNewWindow"), onClick: () => window.rookery.win.open({ kind: "worker", id: menu.id }) },
             { label: t("repoTree.menuFork"), onClick: () => p.onForkSub?.(menu.id) },
             ...(p.onViewBranchDiff ? [{ label: t("repoTree.menuBranchDiff"), hint: t("repoTree.menuBranchDiffHint"), onClick: () => p.onViewBranchDiff?.(menu.id) }] : []),
             // stop: whenever the worker is not terminal (running/background/idle) — keeps the worktree and pauses

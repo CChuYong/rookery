@@ -1,7 +1,9 @@
 import { readSelectedAttachment } from "./selected-attachment.js";
 import { app, BrowserWindow, ipcMain, dialog, Notification, screen, shell, session } from "electron";
 import { buildCsp, isAllowedNavigation, decideWindowOpen } from "./csp.js";
-import { loadWindowState, serializeWindowState } from "./window-state.js";
+import { notificationWindow } from "./notification-window.js";
+import { parseTarget, type WindowTarget } from "../window-target.js";
+import { nextWindowSlot, loadWindowState, serializeWindowState } from "./window-state.js";
 import { routeWindowShortcut, windowShortcut } from "./window-shortcuts.js";
 import { join, resolve, dirname } from "node:path";
 import { homedir, cpus, totalmem, tmpdir } from "node:os";
@@ -57,7 +59,7 @@ const BUNDLED_NODE = app.isPackaged
 const NODE_PATH =
   process.env.ROOKERY_NODE ?? (BUNDLED_NODE && fs.existsSync(BUNDLED_NODE) ? BUNDLED_NODE : "node");
 const HOME = process.env.ROOKERY_HOME?.trim() || join(homedir(), ".rookery");
-const WIN_STATE_FILE = join(HOME, "window-state.json");
+
 // Relative to out/main: in dev, the repo root's dist (out/main → out → desktop → apps → root = ../../../../),
 // when packaged, the daemon-dist in extraResources.
 const DAEMON_ENTRY =
@@ -224,8 +226,8 @@ ipcMain.handle("resources:get", () =>
 );
 
 // Native folder picker (for entering a path when registering a repo). null if canceled.
-ipcMain.handle("dialog:pickDirectory", async () => {
-  const win = BrowserWindow.getFocusedWindow();
+ipcMain.handle("dialog:pickDirectory", async ({ sender }) => {
+  const win = BrowserWindow.fromWebContents(sender);
   const res = win
     ? await dialog.showOpenDialog(win, { properties: ["openDirectory", "createDirectory"] })
     : await dialog.showOpenDialog({ properties: ["openDirectory", "createDirectory"] });
@@ -233,16 +235,16 @@ ipcMain.handle("dialog:pickDirectory", async () => {
 });
 
 // For attaching a file to the composer — returns the chosen absolute path as-is (the renderer inserts it as "@{path}"). null if canceled.
-ipcMain.handle("dialog:pickFile", async () => {
-  const win = BrowserWindow.getFocusedWindow();
+ipcMain.handle("dialog:pickFile", async ({ sender }) => {
+  const win = BrowserWindow.fromWebContents(sender);
   const res = win
     ? await dialog.showOpenDialog(win, { properties: ["openFile"] })
     : await dialog.showOpenDialog({ properties: ["openFile"] });
   return res.canceled || res.filePaths.length === 0 ? null : res.filePaths[0];
 });
 
-ipcMain.handle("dialog:pickAttachment", async () => {
-  const win = BrowserWindow.getFocusedWindow();
+ipcMain.handle("dialog:pickAttachment", async ({ sender }) => {
+  const win = BrowserWindow.fromWebContents(sender);
   const result = win ? await dialog.showOpenDialog(win, {properties:["openFile"]}) : await dialog.showOpenDialog({properties:["openFile"]});
   const selected = result.filePaths[0];
   return result.canceled || !selected ? null : readSelectedAttachment(selected);
@@ -250,13 +252,17 @@ ipcMain.handle("dialog:pickAttachment", async () => {
 
 // OS notification for worker state transitions. Suppressed when a window is focused (i.e. already being watched) — this is for walk-away use.
 // On click, surface the window and send a signal (notify:click) to the renderer to navigate to that worker.
-ipcMain.handle("notify:show", (_e, p: { title: string; body: string; workerId?: string; sessionId?: string }) => {
+ipcMain.handle("notify:show", (e, p: { title: string; body: string; workerId?: string; sessionId?: string }) => {
+  if (notificationWindow(owners) !== e.sender) return;
   const focused = BrowserWindow.getAllWindows().some((w) => w.isFocused());
   if (focused || !Notification.isSupported()) return;
   const n = new Notification({ title: p.title, body: p.body });
   n.on("click", () => {
-    const w = BrowserWindow.getAllWindows()[0];
-    if (!w) return;
+    const target = parseTarget(p.workerId ? { kind: "worker", id: p.workerId } : { kind: "session", id: p.sessionId });
+    if (!target) return;
+    const contents = notificationWindow(owners, target);
+    const w = contents && BrowserWindow.fromWebContents(contents);
+    if (!w) { createWindow(target); return; }
     if (w.isMinimized()) w.restore();
     w.show();
     w.focus();
@@ -345,81 +351,131 @@ ipcMain.handle("apps:list", () => appLauncher.list());
 ipcMain.handle("apps:open", (_e, id: string, dir: string) => appLauncher.open(id, dir));
 
 // Workspace filesystem bridge: the renderer accesses worker worktree files over ws:* IPC.
-const workspace = new WorkspaceManager({
-  fs: {
-    readFile: readFileP,
-    writeFile: (p, c) => writeFileP(p, c, "utf8"),
-    readdir: (p) => readdirP(p, { withFileTypes: true }),
-    stat: statP,
-  },
-  resolveRoot: (opts) => resolveWorkRoot({ rookeryHome: HOME, homeDir: homedir(), exists: fs.existsSync }, opts),
-  homeDir: homedir(), // for ~ expansion in the chat @ autocomplete browse
-
-  send: (channel, payload) => { for (const w of BrowserWindow.getAllWindows()) w.webContents.send(channel, payload); },
-  watch: (path, cb) => { const w = fsWatch(path, () => cb()); return { close: () => w.close() }; },
-  // Recursive watch of the root — so the tree and git auto-refresh when an agent creates/deletes files.
-  watchDir: (root, cb) => { const w = fsWatch(root, { recursive: true }, (_ev, file) => cb(file ? String(file) : null)); return { close: () => w.close() }; },
-  exec: (cmd, args, cwd, opts) => new Promise((res) => execFile(cmd, args, { cwd, maxBuffer: 8 * 1024 * 1024, ...(opts?.env ? { env: { ...process.env, ...opts.env } } : {}) }, (err, stdout, stderr) => res({ stdout: String(stdout), stderr: String(stderr), code: err ? 1 : 0 }))),
-  mkdir: (p) => mkdirP(p, { recursive: true }).then(() => undefined),
-  rename: (from, to) => renameP(from, to),
-  trash: (p) => shell.trashItem(p),
-});
-ipcMain.handle("ws:resolveRoot", (_e, opts) => workspace.root(opts));
-ipcMain.handle("ws:list", (_e, dir: string) => workspace.list(dir));
-ipcMain.handle("ws:read", (_e, path: string) => workspace.read(path));
-ipcMain.handle("ws:readImage", (_e, path: string) => workspace.readImage(path));
-ipcMain.handle("ws:write", (_e, path: string, content: string) => workspace.write(path, content));
-ipcMain.handle("ws:mkdir", (_e, path: string) => workspace.mkdir(path));
-ipcMain.handle("ws:createFile", (_e, path: string) => workspace.createFile(path));
-ipcMain.handle("ws:rename", (_e, from: string, to: string) => workspace.rename(from, to));
-ipcMain.handle("ws:trash", (_e, path: string) => workspace.trash(path));
-ipcMain.handle("ws:walk", (_e, root: string) => workspace.walk(root));
+function createWorkspace(send: (channel: string, payload: unknown) => void) {
+  return new WorkspaceManager({
+    fs: {
+      readFile: readFileP,
+      writeFile: (p, c) => writeFileP(p, c, "utf8"),
+      readdir: (p) => readdirP(p, { withFileTypes: true }),
+      stat: statP,
+    },
+    resolveRoot: (opts) => resolveWorkRoot({ rookeryHome: HOME, homeDir: homedir(), exists: fs.existsSync }, opts),
+    homeDir: homedir(), // for ~ expansion in the chat @ autocomplete browse
+    send,
+    watch: (path, cb) => { const w = fsWatch(path, () => cb()); return { close: () => w.close() }; },
+    // Recursive watch of the root — so the tree and git auto-refresh when an agent creates/deletes files.
+    watchDir: (root, cb) => { const w = fsWatch(root, { recursive: true }, (_ev, file) => cb(file ? String(file) : null)); return { close: () => w.close() }; },
+    exec: (cmd, args, cwd, opts) => new Promise((res) => execFile(cmd, args, { cwd, maxBuffer: 8 * 1024 * 1024, ...(opts?.env ? { env: { ...process.env, ...opts.env } } : {}) }, (err, stdout, stderr) => res({ stdout: String(stdout), stderr: String(stderr), code: err ? 1 : 0 }))),
+    mkdir: (p) => mkdirP(p, { recursive: true }).then(() => undefined),
+    rename: (from, to) => renameP(from, to),
+    trash: (p) => shell.trashItem(p),
+  });
+}
+ipcMain.handle("ws:resolveRoot", (e, opts) => owner(e).workspace.root(opts));
+ipcMain.handle("ws:list", (e, dir: string) => owner(e).workspace.list(dir));
+ipcMain.handle("ws:read", (e, path: string) => owner(e).workspace.read(path));
+ipcMain.handle("ws:readImage", (e, path: string) => owner(e).workspace.readImage(path));
+ipcMain.handle("ws:write", (e, path: string, content: string) => owner(e).workspace.write(path, content));
+ipcMain.handle("ws:mkdir", (e, path: string) => owner(e).workspace.mkdir(path));
+ipcMain.handle("ws:createFile", (e, path: string) => owner(e).workspace.createFile(path));
+ipcMain.handle("ws:rename", (e, from: string, to: string) => owner(e).workspace.rename(from, to));
+ipcMain.handle("ws:trash", (e, path: string) => owner(e).workspace.trash(path));
+ipcMain.handle("ws:walk", (e, root: string) => owner(e).workspace.walk(root));
 // Chat @ path autocomplete: read-only directory listing without the guard (allows browsing home/absolute paths).
-ipcMain.handle("fs:browse", (_e, opts: { dir: string; subId?: string; cwd?: string }) => workspace.browse(opts));
+ipcMain.handle("fs:browse", (e, opts: { dir: string; subId?: string; cwd?: string }) => owner(e).workspace.browse(opts));
 // A fire-and-forget (.on) handler that throws would pop an uncaught-exception dialog, so wrap defensively (e.g. guard rejection).
-ipcMain.on("ws:watch", (_e, path: string) => { try { workspace.watchFile(path); } catch { /* ignore */ } });
-ipcMain.on("ws:unwatch", (_e, path: string) => { try { workspace.unwatchFile(path); } catch { /* */ } });
-ipcMain.on("ws:watchTree", (_e, root: string) => { try { workspace.watchTree(root); } catch { /* */ } });
-ipcMain.on("ws:unwatchTree", (_e, root: string) => { try { workspace.unwatchTree(root); } catch { /* */ } });
-ipcMain.handle("git:status", (_e, cwd: string) => workspace.gitStatus(cwd));
-ipcMain.handle("git:diff", (_e, cwd: string, path: string) => workspace.gitDiff(cwd, path));
-ipcMain.handle("git:info", (_e, cwd: string) => workspace.gitInfo(cwd));
-ipcMain.handle("git:changes", (_e, cwd: string) => workspace.gitChanges(cwd));
-ipcMain.handle("git:stage", (_e, cwd: string, path: string) => workspace.gitStage(cwd, path));
-ipcMain.handle("git:unstage", (_e, cwd: string, path: string) => workspace.gitUnstage(cwd, path));
-ipcMain.handle("git:stageAll", (_e, cwd: string) => workspace.gitStageAll(cwd));
-ipcMain.handle("git:discard", (_e, cwd: string, path: string, untracked: boolean) => workspace.gitDiscard(cwd, path, untracked));
-ipcMain.handle("git:commit", (_e, cwd: string, message: string) => workspace.gitCommit(cwd, message));
-ipcMain.handle("git:push", (_e, cwd: string) => workspace.gitPush(cwd));
-ipcMain.handle("git:log", (_e, cwd: string, limit?: number) => workspace.gitLog(cwd, limit));
-ipcMain.handle("git:commitInfo", (_e, cwd: string, hash: string) => workspace.gitCommitInfo(cwd, hash));
-ipcMain.handle("git:commitFiles", (_e, cwd: string, hash: string) => workspace.gitCommitFiles(cwd, hash));
-ipcMain.handle("git:showFileDiff", (_e, cwd: string, hash: string, path: string) => workspace.gitShowFileDiff(cwd, hash, path));
+ipcMain.on("ws:watch", (e, path: string) => { try { owner(e).workspace.watchFile(path); } catch { /* ignore */ } });
+ipcMain.on("ws:unwatch", (e, path: string) => { try { owner(e).workspace.unwatchFile(path); } catch { /* */ } });
+ipcMain.on("ws:watchTree", (e, root: string) => { try { owner(e).workspace.watchTree(root); } catch { /* */ } });
+ipcMain.on("ws:unwatchTree", (e, root: string) => { try { owner(e).workspace.unwatchTree(root); } catch { /* */ } });
+ipcMain.handle("git:status", (e, cwd: string) => owner(e).workspace.gitStatus(cwd));
+ipcMain.handle("git:diff", (e, cwd: string, path: string) => owner(e).workspace.gitDiff(cwd, path));
+ipcMain.handle("git:info", (e, cwd: string) => owner(e).workspace.gitInfo(cwd));
+ipcMain.handle("git:changes", (e, cwd: string) => owner(e).workspace.gitChanges(cwd));
+ipcMain.handle("git:stage", (e, cwd: string, path: string) => owner(e).workspace.gitStage(cwd, path));
+ipcMain.handle("git:unstage", (e, cwd: string, path: string) => owner(e).workspace.gitUnstage(cwd, path));
+ipcMain.handle("git:stageAll", (e, cwd: string) => owner(e).workspace.gitStageAll(cwd));
+ipcMain.handle("git:discard", (e, cwd: string, path: string, untracked: boolean) => owner(e).workspace.gitDiscard(cwd, path, untracked));
+ipcMain.handle("git:commit", (e, cwd: string, message: string) => owner(e).workspace.gitCommit(cwd, message));
+ipcMain.handle("git:push", (e, cwd: string) => owner(e).workspace.gitPush(cwd));
+ipcMain.handle("git:log", (e, cwd: string, limit?: number) => owner(e).workspace.gitLog(cwd, limit));
+ipcMain.handle("git:commitInfo", (e, cwd: string, hash: string) => owner(e).workspace.gitCommitInfo(cwd, hash));
+ipcMain.handle("git:commitFiles", (e, cwd: string, hash: string) => owner(e).workspace.gitCommitFiles(cwd, hash));
+ipcMain.handle("git:showFileDiff", (e, cwd: string, hash: string, path: string) => owner(e).workspace.gitShowFileDiff(cwd, hash, path));
 
 // Integrated terminal: the PTY is owned by main, streamed to the renderer's xterm over term:* IPC (not WS — an app-local OS feature).
-const terminals = new TerminalManager({
-  spawn: (shell, args, opts) => nodePty.spawn(shell, args, opts) as unknown as PtyLike,
-  send: (channel, payload) => { for (const w of BrowserWindow.getAllWindows()) w.webContents.send(channel, payload); },
-  // Per-OS default shell (Windows has no $SHELL and no /bin/zsh → node-pty would ENOENT). ConPTY handles the rest on win32.
-  defaultShell: process.platform === "win32" ? (process.env.ComSpec ?? "powershell.exe") : (process.env.SHELL ?? "/bin/bash"),
-  rookeryHome: HOME,
-});
-ipcMain.handle("term:create", (_e, opts) => terminals.create(opts));
-ipcMain.handle("term:attach", (_e, id: string) => terminals.attach(id));
-ipcMain.handle("term:list", (_e, sessionId: string) => terminals.list(sessionId));
+function createTerminals(send: (channel: string, payload: unknown) => void) {
+  return new TerminalManager({
+    spawn: (shell, args, opts) => nodePty.spawn(shell, args, opts) as unknown as PtyLike,
+    send,
+    // Per-OS default shell (Windows has no $SHELL and no /bin/zsh → node-pty would ENOENT). ConPTY handles the rest on win32.
+    defaultShell: process.platform === "win32" ? (process.env.ComSpec ?? "powershell.exe") : (process.env.SHELL ?? "/bin/bash"),
+    rookeryHome: HOME,
+  });
+}
+ipcMain.handle("term:create", (e, opts) => owner(e).terminals.create(opts));
+ipcMain.handle("term:attach", (e, id: string) => owner(e).terminals.attach(id));
+ipcMain.handle("term:list", (e, sessionId: string) => owner(e).terminals.list(sessionId));
 // A fire-and-forget (.on) handler that throws would pop an uncaught-exception dialog, so wrap defensively (e.g. a dead PTY id).
-ipcMain.on("term:write", (_e, id: string, data: string) => { try { terminals.write(id, data); } catch { /* ignore */ } });
-ipcMain.on("term:resize", (_e, id: string, cols: number, rows: number) => { try { terminals.resize(id, cols, rows); } catch { /* */ } });
-ipcMain.on("term:detach", (_e, id: string) => { try { terminals.detach(id); } catch { /* */ } });
-ipcMain.on("term:kill", (_e, id: string) => { try { terminals.kill(id); } catch { /* */ } });
-ipcMain.on("term:killSession", (_e, sessionId: string) => { try { terminals.killSession(sessionId); } catch { /* */ } });
-app.on("before-quit", () => { terminals.killAll(); workspace.closeAll(); });
+ipcMain.on("term:write", (e, id: string, data: string) => { try { owner(e).terminals.write(id, data); } catch { /* ignore */ } });
+ipcMain.on("term:resize", (e, id: string, cols: number, rows: number) => { try { owner(e).terminals.resize(id, cols, rows); } catch { /* */ } });
+ipcMain.on("term:detach", (e, id: string) => { try { owner(e).terminals.detach(id); } catch { /* */ } });
+ipcMain.on("term:kill", (e, id: string) => { try { owner(e).terminals.kill(id); } catch { /* */ } });
+ipcMain.on("term:killSession", (e, sessionId: string) => { try { owner(e).terminals.killSession(sessionId); } catch { /* */ } });
+// A sender can only access its own PTYs, allowed filesystem roots and watches.
+// Use WebContents identity instead of a renderer-provided slot or page id.
+interface WindowOwner {
+  slot: number;
+  workspace: WorkspaceManager;
+  terminals: TerminalManager;
+  closeTabReady: boolean;
+  target?: WindowTarget;
+  view?: WindowTarget;
+  connected: boolean;
+}
+const owners = new Map<Electron.WebContents, WindowOwner>();
+function owner({ sender }: { sender: Electron.WebContents }): WindowOwner {
+  const value = owners.get(sender);
+  if (!value) throw new Error("Unknown desktop window");
+  return value;
+}
+ipcMain.on("win:closeTabReady", (e, ready: unknown) => {
+  const value = owners.get(e.sender);
+  if (value) value.closeTabReady = ready === true;
+});
 
-function createWindow(): void {
+ipcMain.on("win:presence", (e, connected: unknown, view: unknown) => {
+  const resources = owners.get(e.sender);
+  if (!resources) return;
+  resources.connected = connected === true;
+  resources.view = parseTarget(view);
+});
+ipcMain.on("win:new", (e, input: unknown) => {
+  if (!owners.has(e.sender)) return;
+  const target = parseTarget(input);
+  if (input === undefined || target) createWindow(target);
+});
+ipcMain.handle("win:takeTarget", (e) => {
+  const resources = owner(e);
+  const target = resources.target;
+  resources.target = undefined;
+  return target;
+});
+
+function createWindow(target?: WindowTarget): void {
+  const slot = nextWindowSlot([...owners.values()].map((o) => o.slot));
+  const stateFile = join(HOME, slot === 0 ? "window-state.json" : `window-state-${slot}.json`);
   const st = loadWindowState({
-    read: () => { try { return fs.readFileSync(WIN_STATE_FILE, "utf8"); } catch { return null; } },
+    read: () => { try { return fs.readFileSync(stateFile, "utf8"); } catch { return null; } },
     displays: screen.getAllDisplays().map((d) => d.workArea),
   });
+  const source = BrowserWindow.getFocusedWindow();
+  if (source && st.x === undefined) {
+    const bounds = source.getNormalBounds();
+    const area = screen.getDisplayMatching(bounds).workArea;
+    st.x = Math.max(area.x, Math.min(bounds.x + 28, area.x + area.width - st.width));
+    st.y = Math.max(area.y, Math.min(bounds.y + 28, area.y + area.height - st.height));
+  }
   const win = new BrowserWindow({
     width: st.width,
     height: st.height,
@@ -431,7 +487,7 @@ function createWindow(): void {
     // macOS: hidden-inset title bar with native traffic lights. Windows/Linux: frameless → custom WindowControls in the renderer.
     ...(process.platform === "darwin" ? { titleBarStyle: "hiddenInset" as const } : { frame: false }),
     autoHideMenuBar: true, // also drop the in-window File|Edit|View bar on Windows/Linux (no-op on macOS)
-    webPreferences: { preload: resolve(__dirname, "../preload/index.cjs"), contextIsolation: true, nodeIntegration: false },
+    webPreferences: { additionalArguments: [`--rookery-slot=${slot}`], preload: resolve(__dirname, "../preload/index.cjs"), contextIsolation: true, nodeIntegration: false },
   });
   if (st.maximized) win.maximize();
   // Forward maximize state to the renderer so the custom WindowControls toggle their maximize/restore icon.
@@ -444,26 +500,37 @@ function createWindow(): void {
   // with win:close, so ⌘W still closes the window there (renderer lib/close-tab-dispatch.ts, final review #2).
   // closeTabReady: the renderer's dispatcher is mounted (win:closeTabReady). Reset whenever the page goes away
   // (reload/navigation, renderer process gone), so a dead renderer never swallows ⌘W (round 2).
-  let closeTabReady = false;
-  win.webContents.on("did-start-loading", () => { closeTabReady = false; });
-  win.webContents.on("render-process-gone", () => { closeTabReady = false; });
-  const onReady = (e: Electron.IpcMainEvent, ready: unknown): void => {
-    if (e.sender === win.webContents) closeTabReady = ready === true;
+  const contents = win.webContents;
+  const send = (channel: string, payload: unknown) => {
+    if (!contents.isDestroyed()) contents.send(channel, payload);
   };
-  ipcMain.on("win:closeTabReady", onReady);
-  win.on("closed", () => ipcMain.removeListener("win:closeTabReady", onReady));
+  const resources: WindowOwner = { slot, target, connected: false, workspace: createWorkspace(send), terminals: createTerminals(send), closeTabReady: false };
+  owners.set(contents, resources);
+  const resetRenderer = () => {
+    resources.closeTabReady = false;
+    resources.connected = false;
+    resources.workspace.closeAll();
+  };
+  contents.on("did-start-loading", resetRenderer);
+  contents.on("render-process-gone", resetRenderer);
+  contents.once("destroyed", () => {
+    owners.delete(contents);
+    resources.workspace.closeAll();
+    resources.terminals.killAll();
+  });
   win.webContents.on("before-input-event", (event, input) => {
-    const route = routeWindowShortcut(windowShortcut(input, process.platform), closeTabReady);
+    const route = routeWindowShortcut(windowShortcut(input, process.platform), resources.closeTabReady);
     if (!route) return;
     event.preventDefault();
-    if (route === "closeWindow") win.close();
+    if (route === "newWindow") createWindow();
+    else if (route === "closeWindow") win.close();
     else win.webContents.send("app:closeTab");
   });
   // On window close, save the normal bounds + maximized state (restored on next launch).
   win.on("close", () => {
     try {
       secureHomeDir(HOME);
-      fs.writeFileSync(WIN_STATE_FILE, serializeWindowState(win.getNormalBounds(), win.isMaximized()));
+      fs.writeFileSync(stateFile, serializeWindowState(win.getNormalBounds(), win.isMaximized()));
     } catch { /* best-effort */ }
   });
   // A shell rendering untrusted content — block new windows/external navigation (defense against XSS and LLM links).

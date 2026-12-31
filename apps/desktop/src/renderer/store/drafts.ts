@@ -1,3 +1,4 @@
+import { windowKey } from "../lib/window-storage.js";
 import type { ImageRef } from "@daemon/core/image-input.js";
 import type { SourceProviderId } from "@daemon/core/source-intake.js";
 import { validateImageRefs } from "../lib/image-limits.js";
@@ -154,7 +155,7 @@ export const useDraftStore = create<DraftStore>()(
         set((s) => setSpawnDraft(s, repo, task, label, source)),
     }),
     {
-      name: "rookery.drafts",
+      name: windowKey("rookery.drafts"),
       version: 2,
       // Guard against partial persisted state: fill in missing fields with defaults (prevents zustand from discarding persisted state on version mismatch).
       migrate: migrateDrafts,

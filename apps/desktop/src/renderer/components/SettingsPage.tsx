@@ -151,6 +151,18 @@ export function SettingsPage(p: { settings: SettingsValues; onSave: (next: Setti
   // (defaults to Claude each open), matching the top-level `tab`'s non-persisted behavior.
   const [modelsProvider, setModelsProvider] = useState<ModelsProvider>("claude");
   const [f, setF] = useState<SettingsValues>(() => toSettingsDraft(p.settings));
+  // Rebase an open form on a peer's save. Only locally edited fields win.
+  const baseline = useRef(p.settings);
+  useEffect(() => {
+    if (baseline.current === p.settings) return;
+    const previous = toSettingsDraft(baseline.current);
+    baseline.current = p.settings;
+    setF((draft) => {
+      const next = toSettingsDraft(p.settings);
+      for (const key of changedSettingKeys(draft, previous)) Object.assign(next, { [key]: draft[key] });
+      return next;
+    });
+  }, [p.settings]);
   const [linKey, setLinKey] = useState("");
   const [slackBot, setSlackBot] = useState("");
   const [slackApp, setSlackApp] = useState("");
